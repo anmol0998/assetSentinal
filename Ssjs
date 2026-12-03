@@ -1,6 +1,48 @@
 <script runat="server">
 Platform.Load("core", "1.1.5");
 
+var deName = "YourDEName";
+var cols = ["SubscriberKey", "Brand", "Status"];
+var prox = new Script.Util.WSProxy();
+
+var total = 0;
+var counts = {};
+var page = 0;
+
+var data = prox.retrieve("DataExtensionObject[" + deName + "]", cols);
+
+while (data) {
+  page++;
+  Write("Page " + page +
+        " | Status: " + data.Status +
+        " | MoreData: " + data.MoreData +
+        " | RequestID: " + data.RequestID +
+        " | Results: " + (data.Results ? data.Results.length : 0) + "<br>");
+
+  if (!data.Results) break;
+
+  for (var i = 0; i < data.Results.length; i++) {
+    var props = data.Results[i].Properties;
+    var brand = "";
+    for (var j = 0; j < props.length; j++) {
+      if (props[j].Name == "Brand") { brand = props[j].Value; }
+    }
+    counts[brand] = (counts[brand] || 0) + 1;
+    total++;
+  }
+
+  if (data.MoreData) {
+    data = prox.getNextPage("DataExtensionObject[" + deName + "]", data.RequestID);
+  } else {
+    break;
+  }
+}
+
+Write("<br>Total: " + total + "<br>" + Stringify(counts));
+</script>
+<script runat="server">
+Platform.Load("core", "1.1.5");
+
 var deName = "YourDEName";                          // DE name, not external key
 var cols = ["SubscriberKey", "Brand", "Status"];    // use exact column names
 var prox = new Script.Util.WSProxy();
