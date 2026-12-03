@@ -8,6 +8,42 @@ var prox = new Script.Util.WSProxy();
 var total = 0;
 var counts = {};
 var page = 0;
+var maxPages = 20;   // safety cap for testing, raise later
+
+var data = prox.retrieve("DataExtensionObject[" + deName + "]", cols);
+
+while (data && data.Results) {
+  page++;
+
+  for (var i = 0; i < data.Results.length; i++) {
+    var props = data.Results[i].Properties;
+    var brand = "(blank)";
+    for (var j = 0; j < props.length; j++) {
+      if (props[j].Name == "Brand") { brand = props[j].Value; }
+    }
+    counts[brand] = (counts[brand] || 0) + 1;
+    total++;
+  }
+
+  if (data.Status == "MoreDataAvailable" && page < maxPages) {
+    data = prox.getNextPage("DataExtensionObject[" + deName + "]", data.RequestID);
+  } else {
+    break;
+  }
+}
+
+Write("Pages: " + page + "<br>Total: " + total + "<br>" + Stringify(counts));
+</script>
+<script runat="server">
+Platform.Load("core", "1.1.5");
+
+var deName = "YourDEName";
+var cols = ["SubscriberKey", "Brand", "Status"];
+var prox = new Script.Util.WSProxy();
+
+var total = 0;
+var counts = {};
+var page = 0;
 
 var data = prox.retrieve("DataExtensionObject[" + deName + "]", cols);
 
