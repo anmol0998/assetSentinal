@@ -1,0 +1,31 @@
+<script runat="server">
+Platform.Load("core", "1.1.5");
+
+var deName = "YourDEName";                          // DE name, not external key
+var cols = ["SubscriberKey", "Brand", "Status"];    // use exact column names
+var prox = new Script.Util.WSProxy();
+
+var rows = [];
+var moreData = true;
+var reqID = null;
+
+while (moreData) {
+  var data = (reqID == null)
+    ? prox.retrieve("DataExtensionObject[" + deName + "]", cols)
+    : prox.getNextPage("DataExtensionObject[" + deName + "]", reqID);
+
+  moreData = data.MoreData;
+  reqID = data.RequestID;
+
+  for (var i = 0; i < data.Results.length; i++) {
+    var props = data.Results[i].Properties;
+    var row = {};
+    for (var j = 0; j < props.length; j++) {
+      row[props[j].Name] = props[j].Value;
+    }
+    rows.push(row);
+  }
+}
+
+Write("Total rows: " + rows.length);
+</script>
