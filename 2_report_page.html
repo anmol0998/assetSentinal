@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DTC SMS Report</title>
+<style>
+  :root { --navy:#0f2437; --teal:#1b5a73; --line:#d9dde0; --ink:#1d252c; --mute:#5d6a74; --alt:#f6f8f9; --green:#1e6b45; --amber:#a35d00; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: Arial, Helvetica, sans-serif; font-size:13px; color:var(--ink); background:#fff; }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 16px 14px 60px; }
+  h1 { font-size:16px; margin:0; padding:6px 0 2px; font-weight:700; }
+  .sub { font-style:italic; color:var(--mute); border-top:1px solid var(--ink); padding:3px 0 10px; margin-top:6px; }
+  .top { display:flex; justify-content:space-between; align-items:flex-end; gap:12px; flex-wrap:wrap; }
+  .meta { font-size:12px; color:var(--mute); text-align:right; }
+  button { font:inherit; cursor:pointer; }
+  .refresh { background:var(--teal); color:#fff; border:0; padding:6px 12px; border-radius:2px; margin-left:8px; }
+  .refresh:disabled { opacity:.5; cursor:default; }
+  .refresh:focus-visible, .tab:focus-visible { outline:2px solid var(--amber); outline-offset:2px; }
+  .banner { margin:10px 0; padding:8px 10px; background:var(--alt); border-left:3px solid var(--amber); font-size:12px; }
+  .banner.ok { border-left-color:var(--green); }
+  .banner.err { border-left-color:#b3261e; color:#b3261e; }
+  .bar { background:var(--navy); color:#fff; font-weight:700; padding:5px 8px; margin-top:20px; }
+  .scroll { overflow-x:auto; }
+  table { width:100%; border-collapse:collapse; }
+  th { background:var(--teal); color:#fff; font-weight:700; text-align:left; padding:7px 8px; }
+  td { padding:5px 8px; border-bottom:1px solid var(--line); }
+  th.n, td.n { text-align:right; font-variant-numeric: tabular-nums; }
+  tr.tot td { font-weight:700; }
+  .note { font-size:12px; color:var(--mute); margin-top:14px; }
+  .tabs { display:flex; gap:2px; margin-top:22px; border-bottom:2px solid var(--line); flex-wrap:wrap; }
+  .tab { background:none; border:0; padding:9px 16px; color:var(--mute); border-bottom:3px solid transparent; margin-bottom:-2px; }
+  .tab.on { color:var(--ink); font-weight:700; border-bottom-color:var(--green); }
+  .prog { margin-top:8px; font-size:11px; color:var(--mute); display:flex; gap:12px; flex-wrap:wrap; }
+  .prog span.done { color:var(--green); }
+  .prog span.bad { color:#b3261e; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <div>
+      <h1 id="title"></h1>
+    </div>
+    <div class="meta"><span id="stamp"></span><button class="refresh" id="refresh">Refresh data</button></div>
+  </div>
+  <div class="sub" id="subtitle"></div>
+  <div id="banner"></div>
+  <div id="app"></div>
+  <div class="prog" id="prog"></div>
+  <div class="tabs" id="tabs"></div>
+</div>
+
+<script>
+/* ============ CONFIG ============ */
+const API = "https://cloud.e.myamgensupport.com/getServiceData";   // URL of CloudPage 1
+const KEY = "change-me";                                            // same as KEY in CloudPage 1
+const TABS = ["ALL", "REPATHA"];                                    // add brand keys here later
+const AUTO_START_IF_NO_CACHE = true;
+
+// Brand mapping (from the Brand Mapping sheet). services: [] = any service for that program.
+const BRANDS = {
+  AIMOVIG:  { label:"Aimovig",  scope:[{program:"AMGEN SUPPORTPLUS", services:["MIGRAINE TRACKER","NON-COMMERCIAL REFILL REMINDER PROGRAM"]}] },
+  ENBREL:   { label:"Enbrel",   scope:[{program:"AMGEN SUPPORTPLUS", services:["COPAY"]}] },
+  EVENITY:  { label:"Evenity",  scope:[{program:"BONE MATTERS", services:[]}] },
+  OTEZLA:   { label:"Otezla",   scope:[{program:"AMGEN SUPPORTPLUS", services:["COPAY"]}] },
+  PROLIA:   { label:"Prolia",   scope:[{program:"BONE MATTERS", services:["INJECTION REMINDERS"]},
+                                       {program:"PROLIA", services:["INJECTION REMINDERS"]}] },
+  REPATHA:  { label:"Repatha",  scope:[{program:"AMGEN SUPPORTPLUS", services:["INJECTION REMINDERS","REMINDERS","REFILL REMINDERS","NURSE SUPPORT"]},
+                                       {program:"AMGEN SUPPORTPLUS-SPANISH", services:["NURSE SUPPORT"]}] },
+  TAVNEOS:  { label:"Tavneos",  scope:[{program:"PROSPECT EMAILS", services:[]}] }
+};
+
+/* ============ STATE ============ */
+let state = { log:{}, master:{}, ts:null };
+let status = {};          // per-source progress
+let active = "REPATHA";
+let running = false;
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const fmt = n => Number(n).toLocaleString("en-IN");
+const pct = (x, t, dp) => t ? (x / t * 100).toFixed(dp) + "%" : "–";
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+/* ============ DATA LOADING ============ */
+async function fetchPage(params, req) {
+  const url = API + "?k=" + encodeURIComponent(KEY) + "&" + params + (req ? "&req=" + encodeURIComponent(req) : "");
+  let last;
+  for (let a = 0; a < 3; a++) {
+    try {
+      const r = await fetch(url, { cache: "no-store" });
+      const d = await r.json();
+      if (!d.error) return d;
+      last = d.error;
+    } catch (e) { last = e.message; }
+    await sleep(1000 * (a + 1));
+  }
+  throw new Error(last || "Request failed");
+}
+
+async function runChain(name, params, onPage) {
+  const st = status[name] = { pages:0, rows:0, done:false, err:null };
+  let req = "";
+  try {
+    while (true) {
+      const d = await fetchPage(params, req);
+      onPage(d);
+      st.pages++; st.rows += d.n;
+      scheduleRender();
+      if (!d.more) break;
+      req = d.req;
+    }
+    st.done = true;
+  } catch (e) { st.err = e.message; }
+  scheduleRender();
+}
+
+const add = (t, s) => { for (let i = 0; i < s.length; i++) t[i] = (t[i] || 0) + s[i]; return t; };
+
+async function loadAll() {
+  if (running) return;
+  running = true; status = {};
+  state = { log:{}, master:{}, ts:null };
+  $("refresh").disabled = true;
+  const jobs = [];
+
+  jobs.push(runChain("DOI master", "src=MASTER", d => {
+    for (const b in d.mt) state.master[b] = add(state.master[b] || [0,0,0], d.mt[b]);
+  }));
+
+  Object.keys(BRANDS).forEach(b => {
+    state.log[b] = { sv:{}, rs:[0,0,0] };
+    jobs.push(runChain("Send log: " + BRANDS[b].label, "src=LOG&brand=" + encodeURIComponent(b), d => {
+      const L = state.log[b];
+      for (const k in d.sv) L.sv[k] = add(L.sv[k] || [0,0], d.sv[k]);
+      if (d.rs[b]) add(L.rs, d.rs[b]);
+    }));
+  });
+
+  await Promise.all(jobs);
+  running = false;
+  $("refresh").disabled = false;
+  const failed = Object.values(status).some(s => s.err);
+  if (!failed) { state.ts = new Date().toISOString(); saveCache(); }
+  scheduleRender();
+}
+
+function saveCache() { try { localStorage.setItem("dtcSmsReport", JSON.stringify(state)); } catch (e) {} }
+function loadCache() {
+  try { const c = JSON.parse(localStorage.getItem("dtcSmsReport") || "null"); if (c && c.ts) { state = c; return true; } } catch (e) {}
+  return false;
+}
+
+/* ============ MATHS ============ */
+function viewFor(key) {
+  const brands = key === "ALL" ? Object.keys(BRANDS) : [key];
+  const v = { out:0, inn:0, rs:[0,0,0], sv:{}, doi:[0,0,0] };
+
+  brands.forEach(b => {
+    const L = state.log[b]; if (!L) return;
+    add(v.rs, L.rs);
+    for (const k in L.sv) {
+      const [ , prog, svc ] = k.split("|");
+      v.out += L.sv[k][0]; v.inn += L.sv[k][1];
+      v.sv[prog + "|" + svc] = add(v.sv[prog + "|" + svc] || [0,0], L.sv[k]);
+    }
+  });
+
+  if (key === "ALL") { for (const b in state.master) add(v.doi, state.master[b]); }
+  else v.doi = state.master[key] || [0,0,0];
+
+  v.respTotal = v.rs[0] + v.rs[1] + v.rs[2];
+
+  if (key !== "ALL") {
+    const scope = BRANDS[key].scope;
+    const progOk = p => scope.some(s => s.program === p);
+    const pairOk = (p, s) => scope.some(x => x.program === p && (x.services.length === 0 || x.services.includes(s)));
+    const byProg = {}, bySvc = {}, combo = [];
+    for (const k in v.sv) {
+      const [p, s] = k.split("|"), a = v.sv[k];
+      if (progOk(p)) byProg[p] = add(byProg[p] || [0,0], a);
+      if (pairOk(p, s)) { bySvc[s] = add(bySvc[s] || [0,0], a); combo.push([p, s, a]); }
+    }
+    v.byProg = byProg; v.bySvc = bySvc;
+    v.combo = combo.sort((x, y) => x[0].localeCompare(y[0]) || x[1].localeCompare(y[1]));
+  }
+  return v;
+}
+
+/* ============ RENDERING ============ */
+function section(title, heads, rows) {
+  let h = '<div class="bar">' + esc(title) + '</div><div class="scroll"><table><thead><tr>' +
+    heads.map(x => '<th class="' + (x.n ? "n" : "") + '">' + esc(x.t) + '</th>').join("") + '</tr></thead><tbody>';
+  rows.forEach(r => {
+    h += '<tr class="' + (r.tot ? "tot" : "") + '">' +
+      r.c.map((c, i) => '<td class="' + (heads[i].n ? "n" : "") + '">' + esc(c) + '</td>').join("") + '</tr>';
+  });
+  return h + '</tbody></table></div>';
+}
+
+function render() {
+  const all = active === "ALL";
+  const v = viewFor(active);
+  const dp = all ? 4 : 2;
+  const label = all ? "DTC" : BRANDS[active].label;
+
+  $("title").textContent = all ? "DTC SMS Activity and DOI Counts" : label + " SMS and DOI Counts";
+  $("subtitle").textContent = all ? "All-Time DTC" : label;
+
+  const tot = v.out + v.inn;
+  let html = section("SMS activity",
+    [{t:"Metric"}, {t:"Count", n:1}, {t:"Share of SMS events", n:1}],
+    [["Outbound SMS", fmt(v.out), pct(v.out, tot, 2)], ["Inbound SMS", fmt(v.inn), pct(v.inn, tot, 2)]].map(c => ({c})));
+
+  const [sent, done, notDone] = v.doi, diff = sent - done - notDone;
+  const doiRows = [
+    ["Initial DOI sent", fmt(sent), pct(sent, sent, dp)],
+    ["DOI completed", fmt(done), pct(done, sent, dp)],
+    ["DOI not completed", fmt(notDone), pct(notDone, sent, dp)]
+  ];
+  if (all || diff !== 0) doiRows.push(["Unreconciled difference", fmt(diff), pct(diff, sent, dp)]);
+  html += section("DOI status", [{t:"Metric"}, {t:"Count", n:1}, {t:"% of DOI sent", n:1}], doiRows.map(c => ({c})));
+
+  html += section("SMS responses",
+    [{t:"Response category"}, {t:"Count", n:1}, {t:"Share of categorized responses", n:1}],
+    [
+      {c:["STOP", fmt(v.rs[0]), pct(v.rs[0], v.respTotal, 2)]},
+      {c:["NO", fmt(v.rs[1]), pct(v.rs[1], v.respTotal, 2)]},
+      {c:["Other keywords", fmt(v.rs[2]), pct(v.rs[2], v.respTotal, 2)]},
+      {c:["Total categorized responses", fmt(v.respTotal), pct(v.respTotal, v.respTotal, 2)], tot:1}
+    ]);
+
+  if (!all) {
+    const sumRows = (obj, label) => {
+      const keys = Object.keys(obj).sort();
+      const t = keys.reduce((s, k) => add(s, obj[k]), [0,0]);
+      return keys.map(k => ({c:[k, fmt(obj[k][1]), fmt(obj[k][0])]}))
+                 .concat([{c:[label, fmt(t[1]), fmt(t[0])], tot:1}]);
+    };
+    html += section("SMS by program", [{t:"Program name"}, {t:"Inbound SMS", n:1}, {t:"Outbound SMS", n:1}], sumRows(v.byProg, "Selected program total"));
+    html += section("SMS by service", [{t:"Service name"}, {t:"Inbound SMS", n:1}, {t:"Outbound SMS", n:1}], sumRows(v.bySvc, "Selected service total"));
+
+    const ct = v.combo.reduce((s, x) => add(s, x[2]), [0,0]);
+    html += section("SMS by program and service",
+      [{t:"Program name"}, {t:"Service name"}, {t:"Inbound SMS", n:1}, {t:"Outbound SMS", n:1}],
+      v.combo.map(x => ({c:[x[0], x[1], fmt(x[2][1]), fmt(x[2][0])]}))
+        .concat([{c:["Selected combination total", "", fmt(ct[1]), fmt(ct[0])], tot:1}]));
+    html += '<div class="note">Program and service detail reflects the mapped program/service filters, so its totals can be below the overall ' + esc(label) + ' counts. Counts are records/events, not unique people.</div>';
+  } else {
+    html += '<div class="note">All-time DTC = sum of the mapped brands in the send log, and all brands in the DOI master. Counts are records/events, not unique people.</div>';
+  }
+
+  $("app").innerHTML = html;
+  renderTabs(); renderStatus();
+}
+
+function renderTabs() {
+  $("tabs").innerHTML = TABS.map(t =>
+    '<button class="tab ' + (t === active ? "on" : "") + '" data-t="' + t + '">' +
+    (t === "ALL" ? "All-Time DTC" : BRANDS[t].label) + '</button>').join("");
+}
+
+function renderStatus() {
+  const s = Object.entries(status);
+  const total = s.length, done = s.filter(([, x]) => x.done).length, errs = s.filter(([, x]) => x.err);
+  let b = "";
+  if (running) b = '<div class="banner">Loading live data: ' + done + ' of ' + total + ' sources finished. Numbers are partial until all finish.</div>';
+  else if (errs.length) b = '<div class="banner err">Some sources failed: ' + esc(errs.map(([n, x]) => n + " (" + x.err + ")").join("; ")) + '. Press Refresh data to retry.</div>';
+  else if (state.ts) b = '<div class="banner ok">All sources loaded.</div>';
+  $("banner").innerHTML = b;
+  $("stamp").textContent = state.ts ? "Last refreshed " + new Date(state.ts).toLocaleString("en-IN") : "";
+  $("prog").innerHTML = s.map(([n, x]) =>
+    '<span class="' + (x.err ? "bad" : x.done ? "done" : "") + '">' + esc(n) + ": " + fmt(x.rows) + " rows" + (x.done ? " ✓" : x.err ? " ✗" : "…") + '</span>').join("");
+}
+
+let pending = false;
+function scheduleRender() { if (pending) return; pending = true; setTimeout(() => { pending = false; render(); }, 400); }
+
+$("tabs").addEventListener("click", e => { const t = e.target.closest(".tab"); if (t) { active = t.dataset.t; render(); } });
+$("refresh").addEventListener("click", loadAll);
+
+/* ============ START ============ */
+const cached = loadCache();
+render();
+if (!cached && AUTO_START_IF_NO_CACHE) loadAll();
+</script>
+</body>
+</html>

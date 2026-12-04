@@ -1,0 +1,89 @@
+<script runat="server">
+/* CloudPage 1 - DATA ENDPOINT
+   Paste ONLY this script into a blank CloudPage (no other HTML around it).
+   Returns ONE page (about 2,500 rows) per request, already aggregated, as JSON. */
+Platform.Load("core", "1.1.5");
+
+var KEY       = "change-me";                      // must match KEY in the report page
+var DE_LOG    = "Global_SMS_Send_Log_DE_Stg";     // DE name (not external key)
+var DE_MASTER = "Global_SMS_Service_DE_Master";
+
+function norm(v) { return (v === null || v === undefined) ? "" : String(v).replace(/^\s+|\s+$/g, "").toUpperCase(); }
+function has(v)  { return !(v === null || v === undefined || String(v) === ""); }
+function isOne(v)  { var s = String(v).toLowerCase(); return s == "1" || s == "true"; }
+function isZero(v) { var s = String(v).toLowerCase(); return s == "0" || s == "false"; }
+function props(r) {
+  var o = {}, p = r.Properties;
+  for (var j = 0; j < p.length; j++) { o[String(p[j].Name).toUpperCase()] = p[j].Value; }
+  return o;
+}
+
+try {
+  if (Request.GetQueryStringParameter("k") != KEY) { throw "Unauthorised"; }
+
+  var src   = Request.GetQueryStringParameter("src");               // LOG or MASTER
+  var brand = norm(Request.GetQueryStringParameter("brand"));       // LOG only
+  var req   = Request.GetQueryStringParameter("req");               // continuation id
+  if (brand && !/^[A-Z0-9 _\-]+$/.test(brand)) { throw "Bad brand"; }
+
+  var prox = new Script.Util.WSProxy();
+  var obj, cols, filter;
+
+  if (src == "MASTER") {
+    obj  = "DataExtensionObject[" + DE_MASTER + "]";
+    cols = ["BRAND", "isInitialDoubleOptinSent", "isDoubleOptedIn"];
+    filter = {
+      LeftOperand:  { Property: "PATIENT_PHONE_NUMBER", SimpleOperator: "isNotNull" },
+      LogicalOperator: "AND",
+      RightOperand: { Property: "MDM_PAT_ID", SimpleOperator: "isNotNull" }
+    };
+  } else {
+    if (!brand) { throw "brand required"; }
+    obj  = "DataExtensionObject[" + DE_LOG + "]";
+    cols = ["BRAND", "PERSON_TYPE", "RESPONSE_CAPTURED", "PROGRAM_NAME", "SERVICE_NAME"];
+    filter = { Property: "BRAND", SimpleOperator: "like", Value: "%" + brand + "%" };
+  }
+
+  var data = req ? prox.getNextPage(obj, req) : prox.retrieve(obj, cols, filter);
+  var rows = data.Results || [];
+
+  var sv = {}, rs = {}, mt = {};
+
+  for (var i = 0; i < rows.length; i++) {
+    var o = props(rows[i]);
+    var b = norm(o["BRAND"]);
+
+    if (src == "MASTER") {
+      // Initial DOI sent / completed / not completed, per brand
+      if (!isOne(o["ISINITIALDOUBLEOPTINSENT"])) { continue; }
+      var m = mt[b]; if (!m) { m = mt[b] = [0, 0, 0]; }
+      m[0]++;
+      if (isOne(o["ISDOUBLEOPTEDIN"])) { m[1]++; }
+      else if (isZero(o["ISDOUBLEOPTEDIN"])) { m[2]++; }
+    } else {
+      if (b != brand) { continue; }                    // exact match, same as the SQL
+      if (!has(o["PERSON_TYPE"])) { continue; }        // COUNT(PERSON_TYPE) ignores nulls
+
+      var raw  = o["RESPONSE_CAPTURED"];
+      var resp = norm(raw);
+      var k = b + "|" + norm(o["PROGRAM_NAME"]) + "|" + norm(o["SERVICE_NAME"]);
+      var a = sv[k]; if (!a) { a = sv[k] = [0, 0]; }   // [outbound, inbound]
+      if (resp === "") { a[0]++; } else { a[1]++; }
+
+      if (has(raw)) {                                   // STOP / NO / other, same as the SQL
+        var r = rs[b]; if (!r) { r = rs[b] = [0, 0, 0]; }
+        if (resp == "STOP") { r[0]++; } else if (resp == "NO") { r[1]++; } else { r[2]++; }
+      }
+    }
+  }
+
+  Write(Stringify({
+    more: data.HasMoreRows ? true : false,
+    req:  data.RequestID,
+    n:    rows.length,
+    sv: sv, rs: rs, mt: mt
+  }));
+} catch (e) {
+  Write(Stringify({ error: String(e.message || e) }));
+}
+</script>
